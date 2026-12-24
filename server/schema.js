@@ -104,3 +104,14 @@ do $$ declare t text; begin
   foreach t in array array['settings','operators','users','sessions','attempts','codes','locations','files','boats','routes','route_stops','fares','schedules','trips','trip_stops','bookings','booking_access','settlements','booking_legs','passengers','seat_reservations','payments','test_gateway','tickets','refunds','disputes','trip_changes','notifications','audit_log']
   loop execute format('alter table %I enable row level security', t); end loop; end $$;
 `;
+// Added after launch. Runs on every start, so databases created before these tables existed get them too.
+export const MIGRATIONS = `
+create table if not exists announcements (
+  id text primary key, kind text not null check (kind in ('news','schedule','delay','offer','advisory','route')), message text not null, link text,
+  starts_at timestamptz, ends_at timestamptz, active boolean not null default true, sort int not null default 0, created_at timestamptz not null default now());
+create table if not exists ads (
+  id text primary key, title text not null, placement text not null, url text, image_mime text, image text,
+  starts_at timestamptz, ends_at timestamptz, active boolean not null default true, impressions int not null default 0, clicks int not null default 0, created_at timestamptz not null default now());
+create index if not exists ads_placement on ads(placement, active);
+alter table announcements enable row level security; alter table ads enable row level security;
+`;

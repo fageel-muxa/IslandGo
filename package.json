@@ -1,3 +1,3 @@
-{ "name": "kandu", "version": "1.0.0", "private": true, "type": "module", "engines": { "node": ">=22" },
-  "scripts": { "start": "node server/node.js", "test": "node tests/run.js", "preview": "node scripts/build-preview.js" },
+{ "name": "islandgo", "version": "1.0.0", "private": true, "type": "module", "engines": { "node": ">=22" },
+  "scripts": { "start": "node server/node.js", "dev": "node scripts/dev.js", "test": "node tests/run.js", "preview": "node scripts/build-preview.js" },
   "dependencies": { "pg": "^8.13.0" } }

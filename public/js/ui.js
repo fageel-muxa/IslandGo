@@ -1,4 +1,5 @@
 // Rendering, translation, dates and talking to the server.
+import { icon } from './icons.js'; export { icon };
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const out = v => v == null || v === false || v === true ? '' : Array.isArray(v) ? v.map(out).join('') : v.html !== undefined ? v.html : esc(v);
 export const h = (s, ...v) => ({ html: s.reduce((a, x, i) => a + out(v[i - 1]) + x) }); // every value is escaped unless it came from h``
@@ -41,7 +42,7 @@ export const mvr = l => 'MVR ' + (l / 100).toLocaleString('en-US', { minimumFrac
 export const dur = m => m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`;
 export const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
-// ---- languages: English is the key. Add or correct Dhivehi here. Anything missing shows in English. ----
+// ---- languages: the site is English only for now. The Dhivehi words stay here so a language switch can come back later. ----
 const DV = { 'Where are you going?': 'ކޮންތާކަށް ދަނީ؟', 'One way': 'އެއްކޮޅަށް', 'Return': 'ދެކޮޅަށް', 'From': 'ފުރާ ތަން', 'To': 'ދާ ތަން', 'Choose a place': 'ތަނެއް ހޮވާ', 'Departure date': 'ފުރާ ތާރީޚް', 'Return date': 'އެނބުރި އަންނަ ތާރީޚް', 'Passengers': 'ދަތުރުވެރިން', 'Search trips': 'ދަތުރު ހޯދާ', 'Find booking': 'ބުކިންގ ހޯދާ', 'Sign in': 'ލޮގިން', 'Sign out': 'ލޮގްއައުޓް', 'My bookings': 'މަގޭ ބުކިންގްތައް', 'Seats': 'ސީޓުތައް', 'Seat': 'ސީޓު', 'Choose seats': 'ސީޓު ހޮވާ', 'Continue': 'ކުރިއަށް', 'Back': 'ފަހަތަށް', 'Your name': 'ނަން', 'Mobile number': 'މޯބައިލް ނަންބަރު', 'Email address': 'އީމެއިލް', 'Passenger': 'ދަތުރުވެރިޔާ', 'Total': 'ޖުމްލަ', 'Pay': 'ފައިސާ ދައްކާ', 'Ticket': 'ޓިކެޓް', 'Departure': 'ފުރާ ގަޑި', 'Price': 'އަގު', 'Duration': 'ދިގުމިން', 'Available': 'ހުސް', 'Selected': 'ހޮވާފައި', 'Booked': 'ބުކްކޮށްފައި', 'Download ticket': 'ޓިކެޓް ޑައުންލޯޑް', 'Search': 'ހޯދާ' };
 export const t = s => S.lang === 'dv' && DV[s] || s;
 export const place = l => S.lang === 'dv' && l?.name_dv || l?.name;
@@ -49,7 +50,7 @@ export const between = (a, b) => S.lang === 'dv' ? `${place(a)} - ${place(b)}` :
 export const loc = id => S.locs.find(l => l.id === id);
 
 // ---- feedback and dialogs ----
-let tt; export const toast = (m, bad) => { const e = $('#toast'); e.textContent = m; e.className = 'on' + (bad ? ' bad' : ''); clearTimeout(tt); tt = setTimeout(() => e.className = '', bad ? 6000 : 3500); };
+let tt; export const toast = (m, bad) => { const e = $('#toast'), k = bad === 'warn' ? 'warn' : bad ? 'bad' : 'ok'; e.innerHTML = icon(k === 'warn' ? 'alert' : k).html + '<span></span>'; e.lastChild.textContent = m; e.className = 'on' + (k === 'ok' ? '' : ' ' + k); clearTimeout(tt); tt = setTimeout(() => e.className = '', k === 'ok' ? 3500 : 6500); };
 export function sheet(content, onclose) { const d = document.createElement('dialog'); d.innerHTML = content.html; d.addEventListener('close', () => { d.remove(); onclose?.(); }); d.addEventListener('click', e => { if (e.target === d || e.target.closest('[data-x]')) d.close(); }); document.body.append(d); d.showModal(); return d; }
 export const field = f => f.type === 'check' ? h`<label class="check"><input type="checkbox" name="${f.name}" ${f.value ? raw('checked') : ''}><span>${f.label}</span></label>`
   : h`<label class="field"><span>${f.label}</span>${f.type === 'select' ? h`<select name="${f.name}">${f.options.map(([v, l]) => h`<option value="${v}" ${String(v) === String(f.value) ? raw('selected') : ''}>${l}</option>`)}</select>` : f.type === 'area' ? h`<textarea name="${f.name}" rows="${f.rows || 4}">${f.value}</textarea>` : h`<input name="${f.name}" type="${f.type || 'text'}" value="${f.value ?? ''}" ${raw(['min', 'max', 'step', 'autocomplete', 'inputmode', 'placeholder', 'accept', 'maxlength'].filter(k => f[k] !== undefined).map(k => `${k}="${esc(f[k])}"`).join(' '))} ${f.opt ? '' : raw('required')}>`}${f.help && h`<em>${f.help}</em>`}</label>`;
@@ -62,4 +63,4 @@ export function ask({ title, note, fields = [], button, danger, run }) {
 
 // ---- seat map ----
 export const seatMap = (layout, state, { sel = [], act = 'seat', edit = false, all = false } = {}) => h`<div class="hull ${edit ? 'edit' : ''}">${layout.map((r, i) => h`<div class="r">${r.map((s, j) => s == null ? h`<span class="${edit && r.some((x, k) => x && k > j) === false ? 'void' : 'gap'}"></span>` : (st => h`<button type="button" class="seat ${sel.includes(s) ? 'sel' : st}" data-a="${act}:${s}" aria-pressed="${String(sel.includes(s))}" aria-label="Seat ${s}, ${sel.includes(s) ? 'selected' : st === 'held' ? 'being booked by someone else' : st}" ${!edit && !all && st !== 'available' && !sel.includes(s) ? raw('disabled') : ''}>${s}</button>`)(state[s] || 'available'))}</div>`)}</div>`;
-export const LOGO = raw('<svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="12" fill="none" stroke="#17b6b0" stroke-width="5" stroke-dasharray="15 4 9 5 20 4 12 6.4" stroke-linecap="round"/><path d="M9 17h14l-3.4 4.6h-7.4z" fill="#fff"/><path d="M13.5 15l1.4-3.4h4.6l1 3.4z" fill="#fff"/></svg>');
+export const LOGO = raw('<svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#f5b83d"/><path d="M6 20.5c1.7 1.2 3.3 1.2 5 0s3.3-1.2 5 0 3.3 1.2 5 0 3.3-1.2 5 0" fill="none" stroke="#1c1300" stroke-width="2.2" stroke-linecap="round"/><path d="M8 17h16l-2.4-3.6H13l-1.6-2.4H9.4l1.2 2.4H8.6z" fill="#1c1300"/></svg>');

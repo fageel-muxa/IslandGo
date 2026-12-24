@@ -1,7 +1,7 @@
-# Boat booking marketplace
+# IslandGo: ferry and speedboat booking
 
 Search, seats, checkout, tickets, operator portal and Super Admin dashboard for speedboats and ferries.
-"Kandu" is a placeholder. Change it in Super Admin > Website.
+The name, texts, footer pages and social links are set in Super Admin > Website. Announcements and adverts are in Super Admin > Announcements and Adverts. Preview locally with `npm run dev` (demo data in memory, no database needed).
 
 ## Put it online
 

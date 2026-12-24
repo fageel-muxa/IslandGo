@@ -33,6 +33,16 @@ export async function seed(db, env) {
     if (env.admin?.email && env.admin?.password) await t.insert('users', { id: uid('usr'), email: env.admin.email.toLowerCase(), name: 'Super Admin', phone: null, password_hash: await hashPassword(env.admin.password), role: 'super_admin', operator_id: null, status: 'active', created_at: nowIso() });
     if (env.demo) await demo(t);
   });
+  if (env.demo) await db.tx(async t => { // sample announcements, added once, also to demo sites created before announcements existed
+    if (t.raw) await t.raw('select pg_advisory_xact_lock(7420013)', []);
+    if (await t.one('settings', { key: 'seeded_promo' })) return;
+    await saveSetting(t, 'seeded_promo', { at: nowIso() });
+    const a = (sort, kind, message, link = null) => t.insert('announcements', { id: uid('ann'), kind, message, link, starts_at: null, ends_at: null, active: true, sort, created_at: nowIso() });
+    await a(1, 'news', 'Welcome to IslandGo. This is demo data: no real money moves and tickets are not valid for travel.');
+    await a(2, 'route', 'New route: Malé to Ukulhas, daily speedboat departures.');
+    await a(3, 'advisory', 'Rough sea expected this weekend in Kaafu Atoll. Check your booking page before you travel.');
+    await a(4, 'offer', 'Demo offer: this is where operators and partners can promote special fares.');
+  });
 }
 async function demo(t) {
   const hash = await hashPassword('demo1234'), user = (email, name, role, operator_id = null) => t.insert('users', { id: uid('usr'), email, name, phone: '+9600000000', password_hash: hash, role, operator_id, status: 'active', created_at: nowIso() });

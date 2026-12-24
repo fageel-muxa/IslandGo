@@ -40,7 +40,7 @@ const upload = (f, kinds, label) => {
 };
 
 // ---------- public ----------
-on('GET /config', 'any', async c => ({ site: c.S.site, payments: { online_enabled: c.S.payments.online_enabled, transfer_enabled: c.S.payments.transfer_enabled }, fees: { per_passenger: c.S.fees.per_passenger, percent: c.S.fees.percent }, booking: c.S.booking, terms: X.termsText(c.S.cancel), today: mvDate(nowIso()), now: nowIso(), test_mode: c.env.gateway.name === 'test', demo: !!c.env.demo, user: pubUser(c.user) }));
+on('GET /config', 'any', async c => ({ site: c.S.site, payments: { online_enabled: c.S.payments.online_enabled, transfer_enabled: c.S.payments.transfer_enabled }, fees: { per_passenger: c.S.fees.per_passenger, percent: c.S.fees.percent }, booking: c.S.booking, ads: c.S.ads, terms: X.termsText(c.S.cancel), today: mvDate(nowIso()), now: nowIso(), test_mode: c.env.gateway.name === 'test', demo: !!c.env.demo, user: pubUser(c.user) }));
 on('GET /locations', 'any', async c => (await c.db.find('locations', { status: 'active' }, { order: [['name', 'asc']] })).map(({ id, name, name_dv, atoll, kind }) => ({ id, name, name_dv, atoll, kind })));
 on('GET /search', 'any', async c => { const q = c.query, date = dateStr(q.date); if (!q.from || !q.to) fail(400, 'Choose where you leave from and where you are going.', 'invalid'); if (q.from === q.to) fail(400, 'Choose two different places.', 'invalid'); return X.search(c.db, c.S, { from: q.from, to: q.to, date, pax: int(q.pax || 1, 'Passengers', 1, c.S.booking.max_pax) }); });
 on('GET /trips/:id/seats', 'any', async c => {
@@ -50,7 +50,41 @@ on('GET /trips/:id/seats', 'any', async c => {
   for (const r of res) if (r.from_seg < t && f < r.to_seg && state[r.seat] === 'available') { if (r.kind === 'booked') state[r.seat] = 'booked'; else if (r.expires_at > nowIso()) state[r.seat] = 'held'; }
   return { layout: trip.layout, state };
 });
-on('GET /photo/:id', 'any', async c => { const f = await c.db.one('files', { id: c.p.id, kind: 'boat_photo' }) || fail(404, 'Not found.'); return { file: { name: f.name, mime: f.mime, base64: f.data, inline: true } }; });
+// ---------- announcements and advertisements ----------
+export const PLACEMENTS = { billboard: [970, 250], leaderboard_lg: [970, 90], leaderboard: [728, 90], medium_rect: [300, 250], large_rect: [336, 280], half_page: [300, 600], mobile_banner: [320, 50], mobile_lg: [320, 100] };
+const KINDS = ['news', 'schedule', 'delay', 'offer', 'advisory', 'route'];
+const live = r => r.active && (!r.starts_at || r.starts_at <= nowIso()) && (!r.ends_at || r.ends_at > nowIso());
+const pubAd = ({ image, ...a }) => ({ ...a, has_image: !!image });
+const when = (v, label) => { if (!v) return null; const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})$/.exec(String(v)); if (!m) fail(400, `${label} must be a date and time.`, 'invalid'); return mvIso(dateStr(m[1], label), timeStr(m[2], label)); };
+const link = v => { v = str(v, 'Link', { opt: true, max: 500 }); if (v && !/^(https?:\/\/[^\s<>"]+|#\/[\w/-]*)$/.test(v)) fail(400, 'The link must start with https:// or #/ for a page on this site.', 'invalid'); return v || null; };
+const window_ = b => { const starts_at = when(b.starts, 'Start'), ends_at = when(b.ends, 'End'); if (starts_at && ends_at && ends_at <= starts_at) fail(400, 'The end must come after the start.', 'invalid'); return { starts_at, ends_at }; };
+on('GET /promo', 'any', async c => ({
+  announcements: (await c.db.find('announcements', { active: true }, { order: [['sort', 'asc'], ['created_at', 'desc']] })).filter(live).slice(0, 12).map(({ id, kind, message, link }) => ({ id, kind, message, link })),
+  ads: (await c.db.find('ads', { active: true })).filter(live).map(({ id, title, placement, url, image }) => ({ id, title, placement, url, has_image: !!image })),
+}));
+on('GET /ad/:id/image', 'any', async c => { const a = await c.db.one('ads', { id: c.p.id }); if (!a?.image) fail(404, 'Not found.'); return { file: { name: 'ad', mime: a.image_mime, base64: a.image, inline: true } }; });
+const bump = (db, id, k) => db.tx(async t => { const a = await t.lock('ads', String(id)); if (a) await t.update('ads', { id: a.id }, { [k]: a[k] + 1 }); return a; });
+on('POST /ads/seen', 'any', async c => { const ids = [...new Set(Array.isArray(c.body.ids) ? c.body.ids.map(String) : [])].slice(0, 12); for (const id of ids) await bump(c.db, id, 'impressions'); return { ok: true }; });
+on('POST /ads/:id/click', 'any', async c => { const a = await bump(c.db, c.p.id, 'clicks') || fail(404, 'Not found.'); return { url: a.url }; });
+on('GET /admin/announcements', 'admin', c => c.db.find('announcements', {}, { order: [['sort', 'asc'], ['created_at', 'desc']] }));
+on('POST /admin/announcements', 'admin', async c => {
+  const b = c.body, old = b.id && (await c.db.one('announcements', { id: String(b.id) }) || fail(404, 'Not found.'));
+  const f = { kind: oneOf(b.kind, 'Type', KINDS), message: str(b.message, 'Message', { min: 3, max: 240 }), link: link(b.link), ...window_(b), active: !!b.active, sort: int(b.sort || 0, 'Order', -1000, 1000) };
+  if (old) await c.db.update('announcements', { id: old.id }, f); const id = old?.id || (await c.db.insert('announcements', { id: uid('ann'), ...f, created_at: nowIso() })).id;
+  await X.audit(c.db, c, old ? 'announcement.updated' : 'announcement.created', 'announcement', id, old || null, f); return { ok: true };
+});
+on('POST /admin/announcements/:id/delete', 'admin', async c => { const old = await c.db.one('announcements', { id: c.p.id }) || fail(404, 'Not found.'); await c.db.remove('announcements', { id: old.id }); await X.audit(c.db, c, 'announcement.deleted', 'announcement', old.id, old, null); return { ok: true }; });
+on('GET /admin/ads', 'admin', async c => (await c.db.find('ads', {}, { order: [['created_at', 'desc']] })).map(pubAd));
+on('POST /admin/ads', 'admin', async c => {
+  const b = c.body, old = b.id && (await c.db.one('ads', { id: String(b.id) }) || fail(404, 'Not found.'));
+  const f = { title: str(b.title, 'Name', { max: 80 }), placement: oneOf(b.placement, 'Placement', Object.keys(PLACEMENTS)), url: link(b.url), ...window_(b), active: !!b.active };
+  if (b.image) { const p = upload(b.image, ['image/jpeg', 'image/png', 'image/webp'], 'The image'); f.image_mime = p.mime; f.image = p.data; } else if (!old) fail(400, 'Add the advertisement image.', 'invalid');
+  if (old) await c.db.update('ads', { id: old.id }, f); const id = old?.id || (await c.db.insert('ads', { id: uid('adv'), ...f, impressions: 0, clicks: 0, created_at: nowIso() })).id;
+  const { image, ...logged } = f; await X.audit(c.db, c, old ? 'ad.updated' : 'ad.created', 'ad', id, old ? pubAd(old) : null, logged); return { ok: true };
+});
+on('POST /admin/ads/:id/delete', 'admin', async c => { const old = await c.db.one('ads', { id: c.p.id }) || fail(404, 'Not found.'); await c.db.remove('ads', { id: old.id }); await X.audit(c.db, c, 'ad.deleted', 'ad', old.id, pubAd(old), null); return { ok: true }; });
+
+on('GET /photo/:id', 'any',async c => { const f = await c.db.one('files', { id: c.p.id, kind: 'boat_photo' }) || fail(404, 'Not found.'); return { file: { name: f.name, mime: f.mime, base64: f.data, inline: true } }; });
 
 on('POST /bookings', 'any', c => X.createHold(c.db, c, c.body));
 on('GET /bookings/:ref', 'any', async c => X.bookingView(c.db, await X.access(c.db, c, c.p.ref, c.token)));
@@ -266,7 +300,7 @@ on('POST /admin/users/:id/status', 'admin', async c => { const u = await c.db.on
 on('GET /admin/settings', 'platform', c => c.S);
 on('POST /admin/settings/:key', 'admin', async c => {
   const key = oneOf(c.p.key, 'Setting', Object.keys(DEFAULTS)), v = c.body.value || {}, out = {};
-  for (const [k, d] of Object.entries(DEFAULTS[key])) { if (!(k in v)) { out[k] = c.S[key][k]; continue; } if (key === 'templates') out[k] = { subject: str(v[k].subject, 'Subject', { max: 200 }), body: str(v[k].body, 'Message', { max: 4000 }) }; else if (typeof d === 'boolean') out[k] = !!v[k]; else if (typeof d === 'number') { const n = Number(v[k]); if (!Number.isFinite(n) || n < 0 || n > 1000000) fail(400, `${k.replace(/_/g, ' ')} is not a valid number.`, 'invalid'); out[k] = /percent|pct/.test(k) ? Math.min(100, n) : Math.round(n); } else out[k] = str(v[k], k.replace(/_/g, ' '), { opt: true, max: 1000 }); }
+  for (const [k, d] of Object.entries(DEFAULTS[key])) { if (!(k in v)) { out[k] = c.S[key][k]; continue; } if (key === 'templates') out[k] = { subject: str(v[k].subject, 'Subject', { max: 200 }), body: str(v[k].body, 'Message', { max: 4000 }) }; else if (typeof d === 'boolean') out[k] = !!v[k]; else if (typeof d === 'number') { const n = Number(v[k]); if (!Number.isFinite(n) || n < 0 || n > 1000000) fail(400, `${k.replace(/_/g, ' ')} is not a valid number.`, 'invalid'); out[k] = /percent|pct/.test(k) ? Math.min(100, n) : Math.round(n); } else out[k] = str(v[k], k.replace(/_/g, ' '), { opt: true, max: ['terms_page', 'privacy_page', 'help', 'advertise', 'about'].includes(k) ? 8000 : 1000 }); }
   if (key === 'booking' && (out.hold_minutes < 1 || out.max_pax < 1 || out.max_pax > 20 || out.verify_hours < 1 || out.horizon_days < 1 || out.horizon_days > 180)) fail(400, 'Check the booking limits.'); if (key === 'site' && !out.name) fail(400, 'The website needs a name.');
   await c.db.tx(async t => { await saveSetting(t, key, out); await X.audit(t, c, 'settings.' + key, 'settings', key, c.S[key], out); }); return { ok: true };
 });
