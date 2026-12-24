@@ -1,0 +1,8 @@
+import { memoryDb } from '../server/db-memory.js'; import { handle } from '../server/core.js'; import { seed, demoBookings } from '../server/seed.js'; import { sweep } from '../server/services.js'; import { testGateway } from '../server/gateways.js';
+const KEY = 'kandu.demo.v1', ls = f => { try { return f(localStorage); } catch { return null; } }; let timer, off = false;
+const save = T => { if (off) return; clearTimeout(timer); timer = setTimeout(() => ls(s => { try { s.setItem(KEY, JSON.stringify(T)); } catch { s.removeItem(KEY); } }), 400); };
+let saved = ls(s => JSON.parse(s.getItem(KEY))); const db = memoryDb(saved?.settings ? saved : undefined, save), env = { demo: true, baseUrl: 'https://preview.example', gateway: testGateway, testGateway, demoBookings };
+const ready = (async () => { await seed(db, env); await sweep(db, env); setInterval(() => sweep(db, env).catch(console.error), 10000); })(); let session = ls(s => s.getItem('kandu.session')) || '';
+globalThis.KANDU_RESET = async () => { off = true; clearTimeout(timer); ls(s => Object.keys(s).filter(k => k.startsWith('kandu.')).forEach(k => s.removeItem(k))); location.reload(); };
+globalThis.KANDU_LOCAL = async (method, p, body, token) => { await ready; const u = new URL(p, 'https://x'), r = await handle(db, env, { method, path: u.pathname, query: Object.fromEntries(u.searchParams), body: JSON.parse(JSON.stringify(body || {})), token, session, ip: 'preview' }); if (r.setSession !== undefined) { session = r.setSession; ls(s => s.setItem('kandu.session', session)); } return { status: r.status, body: r.body }; };
+import('../public/js/main.js');
