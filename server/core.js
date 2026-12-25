@@ -2,6 +2,7 @@
 import { AppError, fail, nowIso, addMin, addDays, mvDate, mvTime, mvIso, niceDate, uid, randCode, randToken, sha256, hashPassword, checkPassword, safeEq, str, email, phone, int, oneOf, dateStr, timeStr, csv } from './lib.js';
 import { loadSettings, saveSetting, DEFAULTS } from './settings.js';
 import * as X from './services.js';
+import { register, bankFields, agentsOf, payAccounts } from './extra.js';
 
 const R = [];
 const on = (spec, who, fn) => { const [m, p] = spec.split(' '); R.push({ m, who, fn, re: new RegExp('^' + p.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$') }); };
@@ -90,7 +91,7 @@ on('POST /bookings', 'any', c => X.createHold(c.db, c, c.body));
 on('GET /bookings/:ref', 'any', async c => X.bookingView(c.db, await X.access(c.db, c, c.p.ref, c.token)));
 on('POST /bookings/:ref/details', 'any', c => X.saveDetails(c.db, c, c.p.ref, c.token, c.body));
 on('POST /bookings/:ref/release', 'any', c => X.releaseHold(c.db, c, c.p.ref, c.token));
-on('POST /bookings/:ref/pay', 'any', c => X.startPayment(c.db, c, c.p.ref, c.token, c.body));
+on('POST /bookings/:ref/pay', 'any', async c => { const r = await X.startPayment(c.db, c, c.p.ref, c.token, c.body); if (r.method === 'bank_transfer') r.accounts = await payAccounts(c.db, c.S, await X.access(c.db, c, c.p.ref, c.token)); return r; });
 on('POST /bookings/:ref/transfer', 'any', c => X.submitTransfer(c.db, c, c.p.ref, c.token, c.body, upload(c.body.receipt, ['image/jpeg', 'image/png', 'application/pdf'], 'The receipt')));
 on('GET /bookings/:ref/cancel', 'any', async c => X.cancelQuote(c.db, await X.access(c.db, c, c.p.ref, c.token)));
 on('POST /bookings/:ref/cancel', 'any', async c => X.cancelBooking(c.db, c, await X.access(c.db, c, c.p.ref, c.token)));
@@ -133,7 +134,7 @@ on('POST /auth/reset', 'any', async c => { const u = await c.db.one('users', { e
 on('POST /auth/password', 'user', async c => { await limit(c, 'pw:' + c.user.id, 8, 15); const pw = password(c.body.password); if (!await checkPassword(String(c.body.current || ''), c.user.password_hash)) fail(400, 'Your current password is not right.', 'invalid'); await c.db.update('users', { id: c.user.id }, { password_hash: await hashPassword(pw) }); await c.db.remove('sessions', { user_id: c.user.id }); await newSession(c, c.user); return { ok: true }; });
 on('GET /me/bookings', 'user', async c => { const out = []; for (const b of await c.db.find('bookings', { user_id: c.user.id, status: ['pending_verification', 'confirmed', 'cancelled'] }, { order: [['created_at', 'desc']], limit: 50 })) out.push(await X.bookingView(c.db, b)); return out; });
 on('POST /operator/signup', 'any', async c => {
-  await limit(c, 'signup:' + c.ip, 10, 60); const b = c.body, o = { name: str(b.business, 'Business name', { max: 80 }), reg_no: str(b.reg_no, 'Business registration number', { max: 40 }), phone: phone(b.phone), email: email(b.email), address: str(b.address, 'Address', { max: 200 }) }, hash = await hashPassword(password(b.password)), name = str(b.name, 'Your name', { min: 2, max: 80 });
+  await limit(c, 'signup:' + c.ip, 10, 60); const b = c.body, o = { name: str(b.business, 'Business name', { max: 80 }), reg_no: str(b.reg_no, 'Business registration number', { max: 40 }), phone: phone(b.phone), email: email(b.email), address: str(b.address, 'Address', { max: 200 }), ...bankFields(b, true) }, hash = await hashPassword(password(b.password)), name = str(b.name, 'Your name', { min: 2, max: 80 });
   return newSession(c, await c.db.tx(async t => { const op = await t.insert('operators', { id: uid('opr'), ...o, status: 'pending', demo: !!c.env.demo, created_at: nowIso() }); const u = await makeUser(t, { name, email: o.email, phone: o.phone, password_hash: hash, role: 'operator_owner', operator_id: op.id }); await X.audit(t, { user: u }, 'operator.registered', 'operator', op.id, null, o, op.id); return u; }));
 });
 on('GET /operator/status', 'user', async c => { if (!c.user.operator_id) fail(403, 'You do not have access to this.'); const { id, name, reg_no, status, review_note } = await c.db.one('operators', { id: c.user.operator_id }); return { id, name, reg_no, status, review_note }; });
@@ -148,7 +149,7 @@ const checkLayout = (layout, blocked, capacity) => {
 };
 on('GET /op/boats', 'crew', c => c.db.find('boats', { operator_id: c.op.id }, { order: [['name', 'asc']] }));
 on('POST /op/boats', 'owner', async c => {
-  const b = c.body, old = b.id && await mine(c, 'boats', b.id), capacity = int(b.capacity, 'Capacity', 1, 300), f = { name: str(b.name, 'Boat name', { max: 60 }), reg_no: str(b.reg_no, 'Registration number', { max: 40 }), kind: oneOf(b.kind, 'Boat type', ['speedboat', 'ferry']), phone: phone(b.phone), capacity, ...checkLayout(b.layout, b.blocked, capacity) };
+  const b = c.body, old = b.id && await mine(c, 'boats', b.id), capacity = int(b.capacity, 'Capacity', 1, 300), f = { name: str(b.name, 'Boat name', { max: 60 }), reg_no: str(b.reg_no, 'Registration number', { max: 40 }), kind: oneOf(b.kind, 'Boat type', ['speedboat', 'ferry']), phone: phone(b.phone), capacity, agents: agentsOf(b.agents), about: str(b.about, 'About this boat', { opt: true, max: 600 }) || null, ...checkLayout(b.layout, b.blocked, capacity) };
   if (b.photo) { const p = upload(b.photo, ['image/jpeg', 'image/png', 'image/webp'], 'The photo'); f.photo_id = (await c.db.insert('files', { id: uid('fil'), kind: 'boat_photo', ...p, operator_id: c.op.id, created_at: nowIso() })).id; }
   if (!old) { const r = await c.db.insert('boats', { id: uid('bot'), operator_id: c.op.id, ...f, status: c.S.booking.boat_approval && c.user.role !== 'super_admin' ? 'pending' : 'active', created_at: nowIso() }); await X.audit(c.db, c, 'boat.created', 'boat', r.id, null, { name: f.name, reg_no: f.reg_no }, c.op.id); return { boat: r, conflicts: 0 }; }
   await c.db.update('boats', { id: old.id }, f); await X.audit(c.db, c, 'boat.updated', 'boat', old.id, { name: old.name, layout: old.layout, blocked: old.blocked }, { name: f.name, layout: f.layout, blocked: f.blocked }, c.op.id);
@@ -190,13 +191,20 @@ on('POST /op/routes/:id/archive', 'owner', async c => { const r = await mine(c, 
 // ---------- operator: schedules and trips ----------
 const sellable = async (c, boat_id, route_id) => { const boat = await mine(c, 'boats', boat_id), route = await mine(c, 'routes', route_id); if (boat.status !== 'active') fail(409, boat.status === 'pending' ? 'This boat is waiting for Super Admin approval.' : 'This boat is suspended.', 'boat_status'); if (route.status !== 'active') fail(409, 'This route is not active.'); return { boat, route }; };
 on('GET /op/schedules', 'crew', c => c.db.find('schedules', { operator_id: c.op.id }, { order: [['created_at', 'desc']] }));
-on('POST /op/schedules', 'owner', async c => {
-  const b = c.body, { boat, route } = await sellable(c, b.boat_id, b.route_id), days = [...new Set((b.days || []).map(Number))].filter(d => d >= 0 && d < 7).sort(); if (!days.length) fail(400, 'Choose at least one day of the week.');
+// Owners, staff and the Super Admin (acting for an operator) can add and edit schedules.
+on('POST /op/schedules', 'crew', async c => {
+  const b = c.body, old = b.id && await mine(c, 'schedules', b.id), { boat, route } = await sellable(c, b.boat_id, b.route_id), days = [...new Set((b.days || []).map(Number))].filter(d => d >= 0 && d < 7).sort(); if (!days.length) fail(400, 'Choose at least one day of the week.');
   const start_date = dateStr(b.start_date, 'Start date'), end_date = b.end_date ? dateStr(b.end_date, 'End date') : null; if (end_date && end_date < start_date) fail(400, 'The end date is before the start date.');
+  if (old) { // future trips without bookings are rebuilt at the new times; trips with bookings stay as they are
+    if (old.status !== 'active') fail(409, 'This schedule is stopped. Add a new one instead.', 'state');
+    const f = { route_id: route.id, boat_id: boat.id, days, depart_time: timeStr(b.depart_time, 'Departure time'), start_date, end_date };
+    const r = await c.db.tx(async t => { await t.lock('schedules', old.id); await t.update('schedules', { id: old.id }, f); let removed = 0, kept = 0; for (const x of await t.find('trips', { schedule_id: old.id, departs_at: { gt: nowIso() } }, { order: [['id', 'asc']] })) { await t.lock('trips', x.id); if ((await t.find('booking_legs', { trip_id: x.id }, { limit: 1 })).length) kept++; else { await t.remove('trip_stops', { trip_id: x.id }); await t.remove('trips', { id: x.id }); removed++; } } await X.audit(t, c, 'schedule.updated', 'schedule', old.id, { days: old.days, depart_time: old.depart_time, boat_id: old.boat_id, route_id: old.route_id, end_date: old.end_date }, { ...f, removed, kept }, c.op.id); return { removed, kept }; });
+    return { schedule: await c.db.one('schedules', { id: old.id }), trips: await X.generateTrips(c.db, old, c.S.booking.horizon_days), kept: r.kept };
+  }
   const s = await c.db.insert('schedules', { id: uid('sch'), operator_id: c.op.id, route_id: route.id, boat_id: boat.id, days, depart_time: timeStr(b.depart_time, 'Departure time'), start_date, end_date, status: 'active', created_at: nowIso() });
   const trips = await X.generateTrips(c.db, s, c.S.booking.horizon_days); await X.audit(c.db, c, 'schedule.created', 'schedule', s.id, null, { days, depart_time: s.depart_time, start_date, end_date, trips }, c.op.id); return { schedule: s, trips };
 });
-on('POST /op/schedules/:id/stop', 'owner', async c => {
+on('POST /op/schedules/:id/stop', 'crew', async c => {
   const s = await mine(c, 'schedules', c.p.id);
   return c.db.tx(async t => { await t.lock('schedules', s.id); await t.update('schedules', { id: s.id }, { status: 'stopped' }); let removed = 0, kept = 0; for (const x of await t.find('trips', { schedule_id: s.id, departs_at: { gt: nowIso() } }, { order: [['id', 'asc']] })) { await t.lock('trips', x.id); if ((await t.find('booking_legs', { trip_id: x.id }, { limit: 1 })).length) kept++; else { await t.remove('trips', { id: x.id }); await t.remove('trip_stops', { trip_id: x.id }); removed++; } } await X.audit(t, c, 'schedule.stopped', 'schedule', s.id, null, { removed, kept }, c.op.id); return { removed, kept }; });
 });
@@ -280,7 +288,7 @@ on('POST /admin/boats/:id', 'admin', async c => { const b = await c.db.one('boat
 on('GET /admin/trips', 'platform', async c => { const from = c.query.from ? dateStr(c.query.from) : mvDate(nowIso()), ops = await c.db.find('operators'); return (await tripList(c, { service_date: { gte: from, lte: addDays(from, 2) } })).map(t => ({ ...t, operator: ops.find(o => o.id === t.operator_id).name })); });
 on('POST /admin/trips/:id/listing', 'admin', async c => { const t = await c.db.one('trips', { id: c.p.id }) || fail(404, 'Trip not found.'), off = !!c.body.suspend; if (!await c.db.update('trips', { id: t.id, status: off ? ['published', 'delayed'] : 'suspended' }, { status: off ? 'suspended' : t.delay_min ? 'delayed' : 'published' })) fail(409, 'This trip cannot be changed now.'); await X.audit(c.db, c, off ? 'trip.suspended' : 'trip.restored', 'trip', t.id, { status: t.status }, {}, t.operator_id); return { ok: true }; });
 on('GET /admin/locations', 'platform', c => c.db.find('locations', {}, { order: [['atoll', 'asc'], ['name', 'asc']] }));
-on('POST /admin/locations', 'admin', async c => { const b = c.body, f = { name: str(b.name, 'Name', { max: 80 }), name_dv: str(b.name_dv, 'Dhivehi name', { opt: true, max: 80 }) || null, atoll: str(b.atoll, 'Atoll', { max: 60 }), kind: oneOf(b.kind, 'Type', ['island', 'city', 'airport', 'terminal']), status: b.status === 'hidden' ? 'hidden' : 'active' }; if (b.id) { const o = await c.db.one('locations', { id: b.id }) || fail(404, 'Not found.'); await c.db.update('locations', { id: o.id }, f); await X.audit(c.db, c, 'location.updated', 'location', o.id, o, f); } else { const r = await c.db.insert('locations', { id: uid('loc'), ...f }); await X.audit(c.db, c, 'location.created', 'location', r.id, null, f); } return { ok: true }; });
+on('POST /admin/locations', 'admin', async c => { const b = c.body, f = { name: str(b.name, 'Name', { max: 80 }), name_dv: str(b.name_dv, 'Dhivehi name', { opt: true, max: 80 }) || null, atoll: str(b.atoll, 'Atoll', { max: 60 }), kind: oneOf(b.kind, 'Type', ['island', 'resort', 'city', 'airport', 'terminal']), status: b.status === 'hidden' ? 'hidden' : 'active' }; if (b.id) { const o = await c.db.one('locations', { id: b.id }) || fail(404, 'Not found.'); await c.db.update('locations', { id: o.id }, f); await X.audit(c.db, c, 'location.updated', 'location', o.id, o, f); } else { const r = await c.db.insert('locations', { id: uid('loc'), ...f }); await X.audit(c.db, c, 'location.created', 'location', r.id, null, f); } return { ok: true }; });
 on('GET /admin/bookings', 'platform', async c => { const q = String(c.query.q || '').trim(), where = q ? (q.includes('@') ? { email: q.toLowerCase() } : /^\+?\d{7,}$/.test(q) ? { phone: q } : { ref: q.toUpperCase() }) : { status: ['confirmed', 'pending_verification', 'cancelled'] }; const bs = await c.db.find('bookings', where, { order: [['created_at', 'desc']], limit: 60 }), out = []; for (const b of bs) out.push(await X.bookingView(c.db, b)); return out; });
 on('POST /admin/bookings/:id/cancel', 'admin', async c => { const b = await c.db.one('bookings', { id: c.p.id }) || fail(404, 'Booking not found.'); return X.cancelBooking(c.db, c, b, { pct: c.body.pct === '' || c.body.pct == null ? undefined : int(c.body.pct, 'Refund percent', 0, 100) }); });
 on('GET /admin/payments', 'platform', async c => { const where = c.query.status ? { status: c.query.status.split(',') } : {}, ps = await c.db.find('payments', where, { order: [['created_at', 'desc']], limit: 150 }), bs = await c.db.find('bookings', { id: ps.map(p => p.booking_id) }); return ps.map(p => { const b = bs.find(x => x.id === p.booking_id); return { ...p, ref: b.ref, booking_status: b.status, payment_status: b.payment_status, contact: b.contact_name, phone: b.phone, verify_deadline: b.verify_deadline }; }); });
@@ -314,6 +322,8 @@ on('GET /admin/reports/:kind', 'platform', async c => {
   else fail(404, 'Unknown report.');
   return { file: { name: `${c.p.kind}-${from}-to-${to}.csv`, mime: 'text/csv', text: csv(out) } };
 });
+
+register(on, { upload, limit, mine });
 
 export async function handle(db, env, req) {
   try {

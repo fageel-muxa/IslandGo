@@ -114,4 +114,23 @@ create table if not exists ads (
   starts_at timestamptz, ends_at timestamptz, active boolean not null default true, impressions int not null default 0, clicks int not null default 0, created_at timestamptz not null default now());
 create index if not exists ads_placement on ads(placement, active);
 alter table announcements enable row level security; alter table ads enable row level security;
+-- Second update: resorts, operator deposit accounts, boat agents, slip checks and charters.
+alter table operators add column if not exists account_name text;
+alter table boats add column if not exists agents jsonb not null default '[]';
+alter table boats add column if not exists about text;
+alter table payments add column if not exists slip_check jsonb;
+do $$ begin
+  if not exists (select 1 from pg_constraint where conname = 'locations_kind_check' and pg_get_constraintdef(oid) like '%resort%') then
+    alter table locations drop constraint if exists locations_kind_check;
+    alter table locations add constraint locations_kind_check check (kind in ('island','resort','city','airport','terminal'));
+  end if; end $$;
+create table if not exists charters (
+  id text primary key, ref text not null unique, operator_id text not null references operators(id), boat_id text not null references boats(id), user_id text references users(id),
+  from_id text not null references locations(id), to_id text not null references locations(id), travel_date text not null, travel_time text, pax int not null check (pax >= 1),
+  name text not null, phone text not null, email text not null, note text,
+  status text not null check (status in ('requested','quoted','paid','confirmed','declined','cancelled')),
+  price int, quote_note text, quoted_at timestamptz, receipt_id text references files(id), transfer_ref text, slip_check jsonb, paid_at timestamptz,
+  token_hash text not null, created_at timestamptz not null default now());
+create index if not exists charters_op on charters(operator_id, status);
+alter table charters enable row level security;
 `;

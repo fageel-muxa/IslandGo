@@ -1,5 +1,5 @@
 // PostgreSQL store (Supabase in production). `pool` is a pg Pool or anything with the same connect/query shape.
-const JSON_COLS = { settings: ['value'], boats: ['layout', 'blocked'], trips: ['layout', 'blocked', 'fares'], schedules: ['days'], booking_legs: ['seats'], trip_changes: ['payload', 'affected'], audit_log: ['before', 'after'], bookings: ['terms'] };
+const JSON_COLS = { settings: ['value'], boats: ['layout', 'blocked', 'agents'], payments: ['slip_check'], charters: ['slip_check'], trips: ['layout', 'blocked', 'fares'], schedules: ['days'], booking_legs: ['seats'], trip_changes: ['payload', 'affected'], audit_log: ['before', 'after'], bookings: ['terms'] };
 const id = s => { if (!/^[a-z_]+$/.test(s)) throw new Error('Bad identifier ' + s); return `"${s}"`; };
 const norm = r => { for (const k in r) if (r[k] instanceof Date) r[k] = r[k].toISOString(); return r; };
 const enc = (t, k, v) => v === undefined ? null : v !== null && JSON_COLS[t]?.includes(k) ? JSON.stringify(v) : v;

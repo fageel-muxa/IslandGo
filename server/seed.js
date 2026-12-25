@@ -43,6 +43,27 @@ export async function seed(db, env) {
     await a(3, 'advisory', 'Rough sea expected this weekend in Kaafu Atoll. Check your booking page before you travel.');
     await a(4, 'offer', 'Demo offer: this is where operators and partners can promote special fares.');
   });
+  if (env.demo) { // second update: deposit accounts, agents, sample resorts and a Faafu speedboat with a weekly timetable
+    const made = await db.tx(async t => {
+      if (t.raw) await t.raw('select pg_advisory_xact_lock(7420014)', []);
+      if (await t.one('settings', { key: 'seeded_v3' })) return [];
+      await saveSetting(t, 'seeded_v3', { at: nowIso() });
+      const ops = await t.find('operators', { demo: true }, { order: [['created_at', 'asc']] }); if (!ops.length) return [];
+      for (const [i, o] of ops.entries()) await t.update('operators', { id: o.id }, { bank_name: i ? 'MIB' : 'BML', account_name: o.name.toUpperCase(), bank_account: i ? '90101480000000' + i : '7730000000' + i });
+      for (const b of await t.find('boats', { operator_id: ops.map(o => o.id) })) await t.update('boats', { id: b.id }, { agents: [{ name: 'Demo agent, Malé', phone: '+9607000001' }, { name: 'Demo agent, island office', phone: '+9607000002' }], about: 'Demo boat. Covered cabin, life jackets for every seat and luggage space at the back.' });
+      for (const [name, atoll] of [['Demo Coral Island Resort', 'Kaafu'], ['Demo Lagoon Villas Resort', 'Kaafu'], ['Demo Sandbank Resort', 'Alif Alifu'], ['Demo Reef Edge Resort', 'Faafu']]) if (!await t.one('locations', { name, atoll })) await t.insert('locations', { id: uid('loc'), name, name_dv: null, atoll, kind: 'resort', status: 'active' });
+      const P = async n => (await t.one('locations', { name: n, atoll: 'Faafu' }))?.id, male = (await t.one('locations', { name: 'Malé', atoll: 'Malé City' }))?.id, F = { nil: await P('Nilandhoo'), dhar: await P('Dharanboodhoo'), mag: await P('Magoodhoo'), bil: await P('Bileddhoo'), fee: await P('Feeali') };
+      if (!male || Object.values(F).some(v => !v)) return [];
+      const o = ops[0], boat = await t.insert('boats', { id: uid('bot'), operator_id: o.id, name: 'Real King', reg_no: 'DEMO-RKING', kind: 'speedboat', phone: '+9607000003', capacity: 28, layout: grid(6, 2, 2, 4), blocked: [], agents: [{ name: 'Demo agent, Nilandhoo', phone: '+9607000004' }, { name: 'Demo agent, Malé', phone: '+9607000005' }], about: 'Demo daily speedboat between Faafu Atoll and Malé.', status: 'active', created_at: nowIso() });
+      const route = async (name, stops) => { const r = await t.insert('routes', { id: uid('rte'), operator_id: o.id, name, status: 'active', created_at: nowIso() }); for (const [pos, [location_id, bp, arrive_min, depart_min]] of stops.entries()) await t.insert('route_stops', { id: uid('rst'), route_id: r.id, pos, location_id, boarding_point: bp, arrive_min, depart_min, report_min: 20 }); for (let f = 0; f < stops.length - 1; f++) for (let to = f + 1; to < stops.length; to++) await t.insert('fares', { id: uid('far'), route_id: r.id, from_pos: f, to_pos: to, amount: (to === stops.length - 1 || f === 0 ? 450 : 100 * (to - f)) * 100, enabled: true }); return r; };
+      const h = n => n + ' harbour', M = 'Demo jetty 9, Malé';
+      const up = await route("Nilandhoo, Dharanboodhoo, Magoodhoo, Bileddhoo, Feeali, Malé", [[F.nil, h('Nilandhoo'), 0, 0], [F.dhar, h('Dharanboodhoo'), 15, 20], [F.mag, h('Magoodhoo'), 35, 40], [F.bil, h('Bileddhoo'), 55, 60], [F.fee, h('Feeali'), 75, 80], [male, M, 200, 200]]);
+      const down = await route("Malé, Feeali, Bileddhoo, Magoodhoo, Dharanboodhoo, Nilandhoo", [[male, M, 0, 0], [F.fee, h('Feeali'), 120, 125], [F.bil, h('Bileddhoo'), 140, 145], [F.mag, h('Magoodhoo'), 160, 165], [F.dhar, h('Dharanboodhoo'), 180, 185], [F.nil, h('Nilandhoo'), 200, 200]]);
+      const today = mvDate(nowIso()), days = [0, 1, 2, 3, 4, 6];
+      return Promise.all([[up, '06:50'], [down, '11:00']].map(([r, depart_time]) => t.insert('schedules', { id: uid('sch'), operator_id: o.id, route_id: r.id, boat_id: boat.id, days, depart_time, start_date: today, end_date: null, status: 'active', created_at: nowIso() })));
+    });
+    const S = await loadSettings(db); for (const s of made) await X.generateTrips(db, s, S.booking.horizon_days);
+  }
 }
 async function demo(t) {
   const hash = await hashPassword('demo1234'), user = (email, name, role, operator_id = null) => t.insert('users', { id: uid('usr'), email, name, phone: '+9600000000', password_hash: hash, role, operator_id, status: 'active', created_at: nowIso() });
